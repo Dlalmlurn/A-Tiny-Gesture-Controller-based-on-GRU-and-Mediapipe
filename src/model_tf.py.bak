@@ -1,0 +1,278 @@
+"""
+LSTM Model Architecture for Gesture Recognition
+
+This module defines the neural network architecture for gesture classification.
+
+Architecture:
+    Input: (Batch, 30, 63)
+    - GRU Layer 1 (128 units, return_sequences=True)
+    - Dropout (0.2)
+    - GRU Layer 2 (64 units)
+    - Dropout (0.2)
+    - Dense Layer (32 units, ReLU)
+    - Output Layer (5 units, Softmax)
+
+Why GRU over LSTM?
+    - Fewer parameters (faster training/inference)
+    - Less prone to overfitting on small datasets
+    - Comparable performance for gesture recognition
+"""
+
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras import layers, models
+from tensorflow.keras.regularizers import l2
+
+
+def create_gesture_model(input_shape=(30, 63),
+                         n_classes=5,
+                         use_lstm=False,
+                         rnn_units=[128, 64],
+                         dense_units=32,
+                         dropout_rate=0.2,
+                         l2_reg=0.01):
+    """
+    Create gesture recognition model
+
+    Args:
+        input_shape: Shape of input sequences (seq_len, n_features)
+        n_classes: Number of gesture classes
+        use_lstm: Use LSTM instead of GRU (default: False)
+        rnn_units: List of RNN layer units
+        dense_units: Number of units in dense layer
+        dropout_rate: Dropout rate
+        l2_reg: L2 regularization factor
+
+    Returns:
+        Compiled Keras model
+    """
+    model = models.Sequential(name='GestureRecognitionModel')
+
+    # Choose RNN type
+    RNN_Layer = layers.LSTM if use_lstm else layers.GRU
+
+    # Input layer
+    model.add(layers.Input(shape=input_shape, name='input'))
+
+    # First RNN layer (return sequences for stacking)
+    model.add(RNN_Layer(
+        units=rnn_units[0],
+        return_sequences=True if len(rnn_units) > 1 else False,
+        kernel_regularizer=l2(l2_reg),
+        name=f'{"lstm" if use_lstm else "gru"}_1'
+    ))
+    model.add(layers.Dropout(dropout_rate, name='dropout_1'))
+
+    # Additional RNN layers
+    for i, units in enumerate(rnn_units[1:], start=2):
+        return_seq = i < len(rnn_units)  # Last RNN layer doesn't return sequences
+        model.add(RNN_Layer(
+            units=units,
+            return_sequences=return_seq,
+            kernel_regularizer=l2(l2_reg),
+            name=f'{"lstm" if use_lstm else "gru"}_{i}'
+        ))
+        model.add(layers.Dropout(dropout_rate, name=f'dropout_{i}'))
+
+    # Dense layer
+    model.add(layers.Dense(
+        dense_units,
+        activation='relu',
+        kernel_regularizer=l2(l2_reg),
+        name='dense'
+    ))
+    model.add(layers.Dropout(dropout_rate, name='dropout_dense'))
+
+    # Output layer
+    model.add(layers.Dense(
+        n_classes,
+        activation='softmax',
+        name='output'
+    ))
+
+    return model
+
+
+def compile_model(model,
+                 learning_rate=0.001,
+                 optimizer='adam'):
+    """
+    Compile model with loss and metrics
+
+    Args:
+        model: Keras model
+        learning_rate: Learning rate
+        optimizer: Optimizer name ('adam', 'sgd', 'rmsprop')
+
+    Returns:
+        Compiled model
+    """
+    # Create optimizer
+    if optimizer.lower() == 'adam':
+        opt = keras.optimizers.Adam(learning_rate=learning_rate)
+    elif optimizer.lower() == 'sgd':
+        opt = keras.optimizers.SGD(learning_rate=learning_rate, momentum=0.9)
+    elif optimizer.lower() == 'rmsprop':
+        opt = keras.optimizers.RMSprop(learning_rate=learning_rate)
+    else:
+        raise ValueError(f"Unknown optimizer: {optimizer}")
+
+    # Compile
+    model.compile(
+        optimizer=opt,
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
+
+    return model
+
+
+def create_bidirectional_model(input_shape=(30, 63),
+                               n_classes=5,
+                               use_lstm=False,
+                               rnn_units=[128, 64],
+                               dense_units=32,
+                               dropout_rate=0.2,
+                               l2_reg=0.01):
+    """
+    Create bidirectional RNN model (optional advanced model)
+
+    Bidirectional RNNs process sequences in both forward and backward directions,
+    which can improve performance for gesture recognition.
+
+    Args:
+        input_shape: Shape of input sequences
+        n_classes: Number of gesture classes
+        use_lstm: Use LSTM instead of GRU
+        rnn_units: List of RNN layer units
+        dense_units: Number of units in dense layer
+        dropout_rate: Dropout rate
+        l2_reg: L2 regularization factor
+
+    Returns:
+        Compiled Keras model
+    """
+    model = models.Sequential(name='BidirectionalGestureModel')
+
+    # Choose RNN type
+    RNN_Layer = layers.LSTM if use_lstm else layers.GRU
+
+    # Input layer
+    model.add(layers.Input(shape=input_shape, name='input'))
+
+    # Bidirectional RNN layers
+    for i, units in enumerate(rnn_units, start=1):
+        return_seq = i < len(rnn_units)
+        model.add(layers.Bidirectional(
+            RNN_Layer(
+                units=units,
+                return_sequences=return_seq,
+                kernel_regularizer=l2(l2_reg),
+            ),
+            name=f'bidirectional_{i}'
+        ))
+        model.add(layers.Dropout(dropout_rate, name=f'dropout_{i}'))
+
+    # Dense layer
+    model.add(layers.Dense(
+        dense_units,
+        activation='relu',
+        kernel_regularizer=l2(l2_reg),
+        name='dense'
+    ))
+    model.add(layers.Dropout(dropout_rate, name='dropout_dense'))
+
+    # Output layer
+    model.add(layers.Dense(
+        n_classes,
+        activation='softmax',
+        name='output'
+    ))
+
+    return model
+
+
+def get_model_summary(model):
+    """
+    Get detailed model summary
+
+    Args:
+        model: Keras model
+
+    Returns:
+        String containing model summary
+    """
+    import io
+    stream = io.StringIO()
+    model.summary(print_fn=lambda x: stream.write(x + '\n'))
+    return stream.getvalue()
+
+
+def count_parameters(model):
+    """
+    Count trainable and non-trainable parameters
+
+    Args:
+        model: Keras model
+
+    Returns:
+        Dictionary with parameter counts
+    """
+    trainable = sum([tf.size(w).numpy() for w in model.trainable_weights])
+    non_trainable = sum([tf.size(w).numpy() for w in model.non_trainable_weights])
+
+    return {
+        'trainable': trainable,
+        'non_trainable': non_trainable,
+        'total': trainable + non_trainable
+    }
+
+
+if __name__ == "__main__":
+    # Test model creation
+    print("=" * 60)
+    print("Testing Model Architecture")
+    print("=" * 60)
+
+    # Create GRU model
+    print("\n1. Standard GRU Model:")
+    print("-" * 60)
+    gru_model = create_gesture_model(use_lstm=False)
+    gru_model = compile_model(gru_model)
+    print(gru_model.summary())
+
+    params = count_parameters(gru_model)
+    print(f"\nParameters:")
+    print(f"  Trainable: {params['trainable']:,}")
+    print(f"  Non-trainable: {params['non_trainable']:,}")
+    print(f"  Total: {params['total']:,}")
+
+    # Create LSTM model
+    print("\n2. Standard LSTM Model:")
+    print("-" * 60)
+    lstm_model = create_gesture_model(use_lstm=True)
+    lstm_model = compile_model(lstm_model)
+    print(lstm_model.summary())
+
+    params = count_parameters(lstm_model)
+    print(f"\nParameters:")
+    print(f"  Trainable: {params['trainable']:,}")
+    print(f"  Non-trainable: {params['non_trainable']:,}")
+    print(f"  Total: {params['total']:,}")
+
+    # Create Bidirectional model
+    print("\n3. Bidirectional GRU Model:")
+    print("-" * 60)
+    bi_model = create_bidirectional_model(use_lstm=False)
+    bi_model = compile_model(bi_model)
+    print(bi_model.summary())
+
+    params = count_parameters(bi_model)
+    print(f"\nParameters:")
+    print(f"  Trainable: {params['trainable']:,}")
+    print(f"  Non-trainable: {params['non_trainable']:,}")
+    print(f"  Total: {params['total']:,}")
+
+    print("\n" + "=" * 60)
+    print("Model Testing Complete!")
+    print("=" * 60)

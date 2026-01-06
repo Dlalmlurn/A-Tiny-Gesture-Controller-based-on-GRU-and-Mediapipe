@@ -1,0 +1,363 @@
+"""
+Training Script for Gesture Recognition Model
+
+This script trains the LSTM/GRU model on preprocessed gesture data.
+
+Features:
+- Automatic model checkpoint saving
+- Early stopping
+- Learning rate scheduling
+- TensorBoard logging
+- Training history visualization
+
+Usage:
+    python train.py
+"""
+
+import os
+import sys
+import numpy as np
+import matplotlib.pyplot as plt
+from datetime import datetime
+
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras.callbacks import (
+    ModelCheckpoint,
+    EarlyStopping,
+    ReduceLROnPlateau,
+    TensorBoard
+)
+
+# Add parent directory to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src.model import create_gesture_model, compile_model, count_parameters
+from utils.visualization import plot_training_history
+
+
+class GestureModelTrainer:
+    """
+    Trainer class for gesture recognition model
+    """
+
+    def __init__(self,
+                 processed_data_dir='data/processed',
+                 model_save_dir='data/models',
+                 log_dir='logs'):
+        """
+        Initialize trainer
+
+        Args:
+            processed_data_dir: Directory containing processed data
+            model_save_dir: Directory to save trained models
+            log_dir: Directory for TensorBoard logs
+        """
+        self.processed_data_dir = processed_data_dir
+        self.model_save_dir = model_save_dir
+        self.log_dir = log_dir
+
+        # Create directories
+        os.makedirs(model_save_dir, exist_ok=True)
+        os.makedirs(log_dir, exist_ok=True)
+
+        # Gesture names
+        self.gestures = ['Swipe_Left', 'Swipe_Right', 'Zoom_In', 'Zoom_Out', 'No_Gesture']
+
+        print("=" * 60)
+        print("Gesture Model Trainer Initialized")
+        print("=" * 60)
+        print(f"Processed Data Directory: {processed_data_dir}")
+        print(f"Model Save Directory: {model_save_dir}")
+        print(f"Log Directory: {log_dir}")
+        print("=" * 60)
+
+    def load_data(self):
+        """
+        Load preprocessed training and test data
+
+        Returns:
+            X_train, X_test, y_train, y_test
+        """
+        print("\nLoading preprocessed data...")
+
+        X_train = np.load(os.path.join(self.processed_data_dir, 'X_train.npy'))
+        X_test = np.load(os.path.join(self.processed_data_dir, 'X_test.npy'))
+        y_train = np.load(os.path.join(self.processed_data_dir, 'y_train.npy'))
+        y_test = np.load(os.path.join(self.processed_data_dir, 'y_test.npy'))
+
+        print(f"Training data: {X_train.shape}")
+        print(f"Training labels: {y_train.shape}")
+        print(f"Test data: {X_test.shape}")
+        print(f"Test labels: {y_test.shape}")
+
+        # Print class distribution
+        print("\nTraining set class distribution:")
+        for i, gesture in enumerate(self.gestures):
+            count = np.sum(y_train == i)
+            percentage = (count / len(y_train)) * 100
+            print(f"  {gesture}: {count} ({percentage:.1f}%)")
+
+        return X_train, X_test, y_train, y_test
+
+    def create_callbacks(self, model_name='gesture_model'):
+        """
+        Create training callbacks
+
+        Args:
+            model_name: Base name for saved model
+
+        Returns:
+            List of callbacks
+        """
+        # Timestamp for unique naming
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        callbacks = []
+
+        # Model checkpoint - save best model
+        checkpoint_path = os.path.join(
+            self.model_save_dir,
+            f'{model_name}_best.h5'
+        )
+        checkpoint = ModelCheckpoint(
+            checkpoint_path,
+            monitor='val_accuracy',
+            save_best_only=True,
+            mode='max',
+            verbose=1
+        )
+        callbacks.append(checkpoint)
+
+        # Early stopping - stop if no improvement
+        early_stop = EarlyStopping(
+            monitor='val_loss',
+            patience=15,
+            restore_best_weights=True,
+            verbose=1
+        )
+        callbacks.append(early_stop)
+
+        # Reduce learning rate on plateau
+        reduce_lr = ReduceLROnPlateau(
+            monitor='val_loss',
+            factor=0.5,
+            patience=5,
+            min_lr=1e-6,
+            verbose=1
+        )
+        callbacks.append(reduce_lr)
+
+        # TensorBoard logging
+        tensorboard_dir = os.path.join(self.log_dir, f'{model_name}_{timestamp}')
+        tensorboard = TensorBoard(
+            log_dir=tensorboard_dir,
+            histogram_freq=1,
+            write_graph=True
+        )
+        callbacks.append(tensorboard)
+
+        print(f"\nCallbacks configured:")
+        print(f"  Model checkpoint: {checkpoint_path}")
+        print(f"  TensorBoard logs: {tensorboard_dir}")
+
+        return callbacks
+
+    def train(self,
+             use_lstm=False,
+             use_bidirectional=False,
+             rnn_units=[128, 64],
+             dense_units=32,
+             dropout_rate=0.2,
+             l2_reg=0.01,
+             learning_rate=0.001,
+             batch_size=32,
+             epochs=100):
+        """
+        Train gesture recognition model
+
+        Args:
+            use_lstm: Use LSTM instead of GRU
+            use_bidirectional: Use bidirectional RNN
+            rnn_units: List of RNN layer units
+            dense_units: Dense layer units
+            dropout_rate: Dropout rate
+            l2_reg: L2 regularization factor
+            learning_rate: Learning rate
+            batch_size: Batch size
+            epochs: Maximum number of epochs
+
+        Returns:
+            model, history
+        """
+        # Load data
+        X_train, X_test, y_train, y_test = self.load_data()
+
+        # Get input shape and number of classes
+        input_shape = X_train.shape[1:]  # (seq_len, n_features)
+        n_classes = len(self.gestures)
+
+        print("\n" + "=" * 60)
+        print("Model Configuration")
+        print("=" * 60)
+        print(f"Input shape: {input_shape}")
+        print(f"Number of classes: {n_classes}")
+        print(f"RNN type: {'LSTM' if use_lstm else 'GRU'}")
+        print(f"Bidirectional: {use_bidirectional}")
+        print(f"RNN units: {rnn_units}")
+        print(f"Dense units: {dense_units}")
+        print(f"Dropout rate: {dropout_rate}")
+        print(f"L2 regularization: {l2_reg}")
+        print(f"Learning rate: {learning_rate}")
+        print(f"Batch size: {batch_size}")
+        print(f"Max epochs: {epochs}")
+        print("=" * 60)
+
+        # Create model
+        if use_bidirectional:
+            from src.model import create_bidirectional_model
+            model = create_bidirectional_model(
+                input_shape=input_shape,
+                n_classes=n_classes,
+                use_lstm=use_lstm,
+                rnn_units=rnn_units,
+                dense_units=dense_units,
+                dropout_rate=dropout_rate,
+                l2_reg=l2_reg
+            )
+        else:
+            model = create_gesture_model(
+                input_shape=input_shape,
+                n_classes=n_classes,
+                use_lstm=use_lstm,
+                rnn_units=rnn_units,
+                dense_units=dense_units,
+                dropout_rate=dropout_rate,
+                l2_reg=l2_reg
+            )
+
+        # Compile model
+        model = compile_model(model, learning_rate=learning_rate)
+
+        # Print model summary
+        print("\n" + "=" * 60)
+        print("Model Summary")
+        print("=" * 60)
+        model.summary()
+
+        params = count_parameters(model)
+        print(f"\nTotal parameters: {params['total']:,}")
+        print(f"Trainable parameters: {params['trainable']:,}")
+
+        # Create callbacks
+        model_name = f"{'bi' if use_bidirectional else ''}{'lstm' if use_lstm else 'gru'}_model"
+        callbacks = self.create_callbacks(model_name)
+
+        # Train model
+        print("\n" + "=" * 60)
+        print("Starting Training")
+        print("=" * 60)
+
+        history = model.fit(
+            X_train, y_train,
+            validation_data=(X_test, y_test),
+            batch_size=batch_size,
+            epochs=epochs,
+            callbacks=callbacks,
+            verbose=1
+        )
+
+        # Evaluate on test set
+        print("\n" + "=" * 60)
+        print("Evaluation on Test Set")
+        print("=" * 60)
+
+        test_loss, test_accuracy = model.evaluate(X_test, y_test, verbose=0)
+        print(f"Test Loss: {test_loss:.4f}")
+        print(f"Test Accuracy: {test_accuracy:.4f}")
+
+        # Save final model
+        final_model_path = os.path.join(self.model_save_dir, f'{model_name}_final.h5')
+        model.save(final_model_path)
+        print(f"\nFinal model saved to: {final_model_path}")
+
+        # Plot training history
+        print("\nPlotting training history...")
+        plot_path = os.path.join(self.model_save_dir, f'{model_name}_history.png')
+        plot_training_history(history, save_path=plot_path)
+
+        print("\n" + "=" * 60)
+        print("Training Complete!")
+        print("=" * 60)
+
+        return model, history
+
+
+def main():
+    """Main entry point"""
+    # Configuration
+    CONFIG = {
+        'processed_data_dir': 'data/processed',
+        'model_save_dir': 'data/models',
+        'log_dir': 'logs',
+
+        # Model architecture
+        'use_lstm': False,  # Use GRU by default (faster)
+        'use_bidirectional': False,
+        'rnn_units': [128, 64],
+        'dense_units': 32,
+        'dropout_rate': 0.2,
+        'l2_reg': 0.01,
+
+        # Training hyperparameters
+        'learning_rate': 0.001,
+        'batch_size': 32,
+        'epochs': 100
+    }
+
+    print("=" * 60)
+    print("Gesture Recognition Model Training")
+    print("=" * 60)
+    print("\nConfiguration:")
+    for key, value in CONFIG.items():
+        print(f"  {key}: {value}")
+    print("=" * 60)
+
+    # Initialize trainer
+    trainer = GestureModelTrainer(
+        processed_data_dir=CONFIG['processed_data_dir'],
+        model_save_dir=CONFIG['model_save_dir'],
+        log_dir=CONFIG['log_dir']
+    )
+
+    # Train model
+    try:
+        model, history = trainer.train(
+            use_lstm=CONFIG['use_lstm'],
+            use_bidirectional=CONFIG['use_bidirectional'],
+            rnn_units=CONFIG['rnn_units'],
+            dense_units=CONFIG['dense_units'],
+            dropout_rate=CONFIG['dropout_rate'],
+            l2_reg=CONFIG['l2_reg'],
+            learning_rate=CONFIG['learning_rate'],
+            batch_size=CONFIG['batch_size'],
+            epochs=CONFIG['epochs']
+        )
+
+        print("\nTraining completed successfully!")
+
+    except FileNotFoundError as e:
+        print(f"\nError: {e}")
+        print("\nPlease run the following steps first:")
+        print("  1. python src/collect_data.py  (collect training data)")
+        print("  2. python src/preprocess.py     (preprocess data)")
+        print("  3. python src/train.py          (train model)")
+
+    except Exception as e:
+        print(f"\nError during training: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()

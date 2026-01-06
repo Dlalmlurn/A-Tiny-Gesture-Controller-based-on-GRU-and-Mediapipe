@@ -1,0 +1,472 @@
+"""
+Real-time Gesture Recognition and Inference
+
+This script performs real-time gesture recognition using webcam and trained model.
+
+Key Features:
+- Sliding window buffer (30 frames)
+- Confidence thresholding
+- Cooldown mechanism (prevent rapid re-triggering)
+- Visual feedback and statistics
+
+Usage:
+    python realtime_inference.py
+
+Controls:
+    'q' - Quit
+    'r' - Reset statistics
+"""
+
+import os
+import sys
+import cv2
+import numpy as np
+from collections import deque
+import time
+
+import tensorflow as tf
+from tensorflow import keras
+
+# Add parent directory to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from utils.mediapipe_utils import MediaPipeHandler
+
+
+class GestureRecognizer:
+    """
+    Real-time gesture recognition system
+
+    Handles:
+    - Sliding window buffering
+    - Model inference
+    - Confidence thresholding
+    - Cooldown mechanism
+    - Action triggering
+    """
+
+    def __init__(self,
+                 model_path,
+                 sequence_length=30,
+                 confidence_threshold=0.8,
+                 cooldown_duration=0.5):
+        """
+        Initialize gesture recognizer
+
+        Args:
+            model_path: Path to trained model (.h5 file)
+            sequence_length: Number of frames in sliding window
+            confidence_threshold: Minimum confidence for action trigger
+            cooldown_duration: Cooldown time in seconds after action
+        """
+        # Load model
+        print(f"Loading model from: {model_path}")
+        self.model = keras.models.load_model(model_path)
+        print("Model loaded successfully!")
+
+        # Configuration
+        self.sequence_length = sequence_length
+        self.confidence_threshold = confidence_threshold
+        self.cooldown_duration = cooldown_duration
+
+        # Gesture classes
+        self.gestures = ['Swipe_Left', 'Swipe_Right', 'Zoom_In', 'Zoom_Out', 'No_Gesture']
+
+        # Sliding window buffer
+        self.sequence_buffer = deque(maxlen=sequence_length)
+
+        # State tracking
+        self.last_action_time = 0
+        self.current_gesture = None
+        self.current_confidence = 0.0
+        self.in_cooldown = False
+
+        # Statistics
+        self.gesture_counts = {gesture: 0 for gesture in self.gestures}
+        self.total_predictions = 0
+
+        # MediaPipe handler
+        self.mp_handler = MediaPipeHandler()
+
+        print("=" * 60)
+        print("Gesture Recognizer Initialized")
+        print("=" * 60)
+        print(f"Model: {model_path}")
+        print(f"Sequence Length: {sequence_length} frames")
+        print(f"Confidence Threshold: {confidence_threshold}")
+        print(f"Cooldown Duration: {cooldown_duration}s")
+        print(f"Gestures: {self.gestures}")
+        print("=" * 60)
+
+    def predict(self, sequence):
+        """
+        Predict gesture from sequence
+
+        Args:
+            sequence: Numpy array of shape (seq_len, n_features)
+
+        Returns:
+            gesture_name, confidence, all_probabilities
+        """
+        # Reshape for model input: (1, seq_len, n_features)
+        sequence_input = np.expand_dims(sequence, axis=0)
+
+        # Predict
+        probabilities = self.model.predict(sequence_input, verbose=0)[0]
+
+        # Get prediction
+        predicted_class = np.argmax(probabilities)
+        confidence = probabilities[predicted_class]
+        gesture_name = self.gestures[predicted_class]
+
+        return gesture_name, confidence, probabilities
+
+    def process_frame(self, frame):
+        """
+        Process a single frame
+
+        Args:
+            frame: BGR image from cv2
+
+        Returns:
+            annotated_frame, prediction_info
+        """
+        # Extract landmarks
+        landmarks, annotated_frame = self.mp_handler.process_frame(frame)
+
+        # Initialize prediction info
+        prediction_info = {
+            'gesture': None,
+            'confidence': 0.0,
+            'probabilities': None,
+            'buffer_full': False,
+            'action_triggered': False
+        }
+
+        # If hand detected, add to buffer
+        if landmarks is not None:
+            # Normalize and flatten
+            normalized = self.mp_handler.normalize_landmarks(landmarks)
+            flattened = self.mp_handler.flatten_landmarks(normalized)
+            self.sequence_buffer.append(flattened)
+
+        # If buffer is full, predict
+        if len(self.sequence_buffer) == self.sequence_length:
+            prediction_info['buffer_full'] = True
+
+            # Convert buffer to numpy array
+            sequence = np.array(list(self.sequence_buffer))
+
+            # Predict
+            gesture, confidence, probabilities = self.predict(sequence)
+
+            # Update prediction info
+            prediction_info['gesture'] = gesture
+            prediction_info['confidence'] = confidence
+            prediction_info['probabilities'] = probabilities
+
+            self.current_gesture = gesture
+            self.current_confidence = confidence
+            self.total_predictions += 1
+
+            # Check if we should trigger action
+            if self._should_trigger_action(gesture, confidence):
+                self._trigger_action(gesture)
+                prediction_info['action_triggered'] = True
+
+        # Update cooldown state
+        self._update_cooldown()
+
+        return annotated_frame, prediction_info
+
+    def _should_trigger_action(self, gesture, confidence):
+        """
+        Determine if action should be triggered
+
+        Args:
+            gesture: Predicted gesture name
+            confidence: Prediction confidence
+
+        Returns:
+            True if action should be triggered
+        """
+        # Don't trigger No_Gesture
+        if gesture == 'No_Gesture':
+            return False
+
+        # Check confidence threshold
+        if confidence < self.confidence_threshold:
+            return False
+
+        # Check cooldown
+        if self.in_cooldown:
+            return False
+
+        return True
+
+    def _trigger_action(self, gesture):
+        """
+        Trigger action for gesture
+
+        Args:
+            gesture: Gesture name
+        """
+        print(f"\n[ACTION] {gesture} triggered! (Confidence: {self.current_confidence:.2%})")
+
+        # Update statistics
+        self.gesture_counts[gesture] += 1
+
+        # Start cooldown
+        self.last_action_time = time.time()
+        self.in_cooldown = True
+
+        # TODO: Add actual action handlers here
+        # For example:
+        # if gesture == 'Swipe_Left':
+        #     # Trigger left swipe action (e.g., previous slide)
+        #     pass
+        # elif gesture == 'Swipe_Right':
+        #     # Trigger right swipe action (e.g., next slide)
+        #     pass
+        # elif gesture == 'Zoom':
+        #     # Trigger zoom action
+        #     pass
+
+    def _update_cooldown(self):
+        """Update cooldown state"""
+        if self.in_cooldown:
+            elapsed = time.time() - self.last_action_time
+            if elapsed >= self.cooldown_duration:
+                self.in_cooldown = False
+
+    def reset_statistics(self):
+        """Reset gesture statistics"""
+        self.gesture_counts = {gesture: 0 for gesture in self.gestures}
+        self.total_predictions = 0
+        print("\n[RESET] Statistics reset")
+
+    def draw_info_overlay(self, frame, prediction_info, fps):
+        """
+        Draw information overlay on frame
+
+        Args:
+            frame: Frame to draw on
+            prediction_info: Dictionary with prediction information
+            fps: Current FPS
+        """
+        h, w = frame.shape[:2]
+
+        # Background panel
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (10, 10), (600, 400), (0, 0, 0), -1)
+        cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
+
+        # Title
+        cv2.putText(frame, "Gesture Recognition System",
+                   (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                   (255, 255, 255), 2)
+
+        # Current prediction
+        if prediction_info['gesture']:
+            gesture_text = f"Gesture: {prediction_info['gesture']}"
+            conf_text = f"Confidence: {prediction_info['confidence']:.1%}"
+
+            # Color based on confidence
+            if prediction_info['confidence'] >= self.confidence_threshold:
+                color = (0, 255, 0)  # Green
+            else:
+                color = (0, 165, 255)  # Orange
+
+            cv2.putText(frame, gesture_text,
+                       (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                       color, 2)
+            cv2.putText(frame, conf_text,
+                       (20, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                       color, 2)
+
+        # Buffer status
+        buffer_text = f"Buffer: {len(self.sequence_buffer)}/{self.sequence_length}"
+        buffer_color = (0, 255, 0) if prediction_info['buffer_full'] else (200, 200, 200)
+        cv2.putText(frame, buffer_text,
+                   (20, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                   buffer_color, 2)
+
+        # Cooldown status
+        if self.in_cooldown:
+            elapsed = time.time() - self.last_action_time
+            remaining = self.cooldown_duration - elapsed
+            cooldown_text = f"Cooldown: {remaining:.1f}s"
+            cv2.putText(frame, cooldown_text,
+                       (20, 170), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                       (0, 0, 255), 2)
+
+        # FPS
+        cv2.putText(frame, f"FPS: {fps:.1f}",
+                   (20, 200), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                   (255, 255, 255), 2)
+
+        # Probability bars
+        if prediction_info['probabilities'] is not None:
+            cv2.putText(frame, "Probabilities:",
+                       (20, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                       (255, 255, 255), 2)
+
+            y_offset = 270
+            bar_width = 300
+            bar_height = 20
+
+            for i, (gesture, prob) in enumerate(zip(self.gestures, prediction_info['probabilities'])):
+                # Draw bar background
+                cv2.rectangle(frame,
+                            (20, y_offset + i*30),
+                            (20 + bar_width, y_offset + i*30 + bar_height),
+                            (50, 50, 50), -1)
+
+                # Draw probability bar
+                prob_width = int(bar_width * prob)
+                color = (0, 255, 0) if prob >= self.confidence_threshold else (0, 165, 255)
+                cv2.rectangle(frame,
+                            (20, y_offset + i*30),
+                            (20 + prob_width, y_offset + i*30 + bar_height),
+                            color, -1)
+
+                # Draw text
+                text = f"{gesture[:10]}: {prob:.1%}"
+                cv2.putText(frame, text,
+                           (330, y_offset + i*30 + 15),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                           (255, 255, 255), 1)
+
+        # Action indicator
+        if prediction_info['action_triggered']:
+            cv2.putText(frame, "ACTION!",
+                       (w - 150, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                       (0, 255, 0), 3)
+
+        # Statistics (bottom panel)
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (10, h-150), (400, h-10), (0, 0, 0), -1)
+        cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
+
+        cv2.putText(frame, "Statistics:",
+                   (20, h-120), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                   (255, 255, 255), 2)
+
+        y_offset = h - 90
+        for gesture, count in self.gesture_counts.items():
+            if gesture != 'No_Gesture':  # Don't show No_Gesture count
+                text = f"{gesture}: {count}"
+                cv2.putText(frame, text,
+                           (20, y_offset), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                           (200, 200, 200), 1)
+                y_offset += 25
+
+    def run(self):
+        """
+        Run real-time gesture recognition
+
+        Controls:
+            'q' - Quit
+            'r' - Reset statistics
+        """
+        cap = cv2.VideoCapture(0)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+        print("\n" + "=" * 60)
+        print("CONTROLS:")
+        print("  'q' - Quit")
+        print("  'r' - Reset statistics")
+        print("=" * 60 + "\n")
+
+        frame_count = 0
+        fps_start_time = time.time()
+        fps = 0
+
+        try:
+            while cap.isOpened():
+                ret, frame = cap.read()
+                if not ret:
+                    print("Failed to grab frame")
+                    break
+
+                # Flip for mirror effect
+                frame = cv2.flip(frame, 1)
+
+                # Process frame
+                annotated_frame, prediction_info = self.process_frame(frame)
+
+                # Calculate FPS
+                frame_count += 1
+                if frame_count >= 10:
+                    fps = frame_count / (time.time() - fps_start_time)
+                    frame_count = 0
+                    fps_start_time = time.time()
+
+                # Draw overlay
+                self.draw_info_overlay(annotated_frame, prediction_info, fps)
+
+                # Display
+                cv2.imshow('Gesture Recognition', annotated_frame)
+
+                # Handle key presses
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    print("\nQuitting...")
+                    break
+                elif key == ord('r'):
+                    self.reset_statistics()
+
+        finally:
+            # Cleanup
+            cap.release()
+            cv2.destroyAllWindows()
+            self.mp_handler.close()
+
+            # Print final statistics
+            print("\n" + "=" * 60)
+            print("Session Statistics")
+            print("=" * 60)
+            print(f"Total predictions: {self.total_predictions}")
+            print("Gesture counts:")
+            for gesture, count in self.gesture_counts.items():
+                if gesture != 'No_Gesture':
+                    print(f"  {gesture}: {count}")
+            print("=" * 60)
+
+
+def main():
+    """Main entry point"""
+    # Configuration
+    MODEL_PATH = 'data/models/gru_model_best.h5'  # or gru_model_final.h5
+    SEQUENCE_LENGTH = 30
+    CONFIDENCE_THRESHOLD = 0.8
+    COOLDOWN_DURATION = 0.5
+
+    # Check if model exists
+    if not os.path.exists(MODEL_PATH):
+        print(f"Error: Model not found at {MODEL_PATH}")
+        print("\nPlease train a model first:")
+        print("  python src/train.py")
+        return
+
+    # Initialize recognizer
+    try:
+        recognizer = GestureRecognizer(
+            model_path=MODEL_PATH,
+            sequence_length=SEQUENCE_LENGTH,
+            confidence_threshold=CONFIDENCE_THRESHOLD,
+            cooldown_duration=COOLDOWN_DURATION
+        )
+
+        # Run recognition
+        recognizer.run()
+
+    except Exception as e:
+        print(f"\nError: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()

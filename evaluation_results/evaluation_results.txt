@@ -1,0 +1,23 @@
+============================================================
+Model Evaluation Results (PyTorch)
+============================================================
+
+Model: data/models/gru_model_best.pth
+Test Samples: 218
+
+Overall Accuracy: 0.9954 (99.54%)
+Average Confidence: 0.9569 (95.69%)
+
+Classification Report:
+------------------------------------------------------------
+              precision    recall  f1-score   support
+
+  Swipe_Left     1.0000    1.0000    1.0000        37
+ Swipe_Right     1.0000    1.0000    1.0000        37
+     Zoom_In     0.9730    1.0000    0.9863        36
+    Zoom_Out     1.0000    0.9722    0.9859        36
+  No_Gesture     1.0000    1.0000    1.0000        72
+
+    accuracy                         0.9954       218
+   macro avg     0.9946    0.9944    0.9944       218
+weighted avg     0.9955    0.9954    0.9954       218

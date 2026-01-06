@@ -1,0 +1,372 @@
+"""
+Model Evaluation and Visualization Script
+
+This script evaluates the trained model and generates visualizations for academic reports.
+
+Key Visualizations:
+1. Confusion Matrix - Show classification performance
+2. t-SNE Plot - Show feature space distribution
+3. Training History - Show loss and accuracy curves
+4. Class Distribution - Show dataset balance
+5. Prediction Confidence - Show model confidence analysis
+
+Usage:
+    python evaluate.py
+"""
+
+import os
+import sys
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    accuracy_score,
+    precision_recall_fscore_support
+)
+
+import tensorflow as tf
+from tensorflow import keras
+
+# Add parent directory to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from utils.visualization import (
+    plot_confusion_matrix,
+    plot_tsne,
+    plot_class_distribution,
+    plot_prediction_confidence,
+    plot_sequence_samples
+)
+
+
+class ModelEvaluator:
+    """
+    Model evaluation and visualization class
+    """
+
+    def __init__(self,
+                 model_path,
+                 processed_data_dir='data/processed',
+                 output_dir='evaluation_results'):
+        """
+        Initialize evaluator
+
+        Args:
+            model_path: Path to trained model
+            processed_data_dir: Directory with processed data
+            output_dir: Directory to save evaluation results
+        """
+        self.model_path = model_path
+        self.processed_data_dir = processed_data_dir
+        self.output_dir = output_dir
+
+        # Create output directory
+        os.makedirs(output_dir, exist_ok=True)
+
+        # Gesture names
+        self.gestures = ['Swipe_Left', 'Swipe_Right', 'Zoom_In', 'Zoom_Out', 'No_Gesture']
+
+        # Load model
+        print(f"Loading model from: {model_path}")
+        self.model = keras.models.load_model(model_path)
+        print("Model loaded successfully!")
+
+        print("=" * 60)
+        print("Model Evaluator Initialized")
+        print("=" * 60)
+        print(f"Model: {model_path}")
+        print(f"Data Directory: {processed_data_dir}")
+        print(f"Output Directory: {output_dir}")
+        print("=" * 60)
+
+    def load_data(self):
+        """
+        Load test data
+
+        Returns:
+            X_test, y_test
+        """
+        print("\nLoading test data...")
+
+        X_test = np.load(os.path.join(self.processed_data_dir, 'X_test.npy'))
+        y_test = np.load(os.path.join(self.processed_data_dir, 'y_test.npy'))
+
+        print(f"Test data shape: {X_test.shape}")
+        print(f"Test labels shape: {y_test.shape}")
+
+        return X_test, y_test
+
+    def extract_features(self, X):
+        """
+        Extract features from the model (before final classification layer)
+
+        This is used for t-SNE visualization
+
+        Args:
+            X: Input sequences
+
+        Returns:
+            Feature vectors
+        """
+        print("\nExtracting features for t-SNE visualization...")
+
+        # Create a model that outputs from the layer before the final softmax
+        # Find the last dense layer before output
+        feature_layer = None
+        for layer in reversed(self.model.layers):
+            if 'dense' in layer.name.lower() and layer != self.model.layers[-1]:
+                feature_layer = layer
+                break
+
+        if feature_layer is None:
+            # Use the second-to-last layer
+            feature_layer = self.model.layers[-2]
+
+        print(f"Extracting features from layer: {feature_layer.name}")
+
+        # Create feature extractor model
+        feature_extractor = keras.Model(
+            inputs=self.model.input,
+            outputs=feature_layer.output
+        )
+
+        # Extract features
+        features = feature_extractor.predict(X, verbose=0)
+
+        print(f"Extracted features shape: {features.shape}")
+
+        return features
+
+    def evaluate(self):
+        """
+        Comprehensive model evaluation with all visualizations
+        """
+        # Load data
+        X_test, y_test = self.load_data()
+
+        # Make predictions
+        print("\nMaking predictions on test set...")
+        y_pred_proba = self.model.predict(X_test, verbose=0)
+        y_pred = np.argmax(y_pred_proba, axis=1)
+        y_pred_confidence = np.max(y_pred_proba, axis=1)
+
+        # Calculate metrics
+        print("\n" + "=" * 60)
+        print("Evaluation Metrics")
+        print("=" * 60)
+
+        accuracy = accuracy_score(y_test, y_pred)
+        print(f"\nOverall Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
+
+        # Classification report
+        print("\nClassification Report:")
+        print("-" * 60)
+        print(classification_report(
+            y_test,
+            y_pred,
+            target_names=self.gestures,
+            digits=4
+        ))
+
+        # Per-class metrics
+        precision, recall, f1, support = precision_recall_fscore_support(
+            y_test, y_pred, average=None
+        )
+
+        print("\nPer-Class Metrics:")
+        print("-" * 60)
+        print(f"{'Class':<15} {'Precision':<12} {'Recall':<12} {'F1-Score':<12} {'Support':<10}")
+        print("-" * 60)
+        for i, gesture in enumerate(self.gestures):
+            print(f"{gesture:<15} {precision[i]:<12.4f} {recall[i]:<12.4f} "
+                  f"{f1[i]:<12.4f} {support[i]:<10}")
+
+        # Average confidence
+        avg_confidence = np.mean(y_pred_confidence)
+        print(f"\nAverage Prediction Confidence: {avg_confidence:.4f} ({avg_confidence*100:.2f}%)")
+
+        # ========== Visualization 1: Confusion Matrix ==========
+        print("\n" + "=" * 60)
+        print("Generating Visualizations")
+        print("=" * 60)
+
+        print("\n1. Confusion Matrix...")
+        cm_path = os.path.join(self.output_dir, 'confusion_matrix.png')
+        plot_confusion_matrix(
+            y_test,
+            y_pred,
+            self.gestures,
+            normalize=False,
+            save_path=cm_path
+        )
+
+        # Normalized confusion matrix
+        cm_norm_path = os.path.join(self.output_dir, 'confusion_matrix_normalized.png')
+        plot_confusion_matrix(
+            y_test,
+            y_pred,
+            self.gestures,
+            normalize=True,
+            title='Normalized Confusion Matrix',
+            save_path=cm_norm_path
+        )
+
+        # ========== Visualization 2: t-SNE Plot ==========
+        print("\n2. t-SNE Visualization...")
+        features = self.extract_features(X_test)
+        tsne_path = os.path.join(self.output_dir, 'tsne_plot.png')
+        plot_tsne(
+            features,
+            y_test,
+            self.gestures,
+            save_path=tsne_path
+        )
+
+        # ========== Visualization 3: Class Distribution ==========
+        print("\n3. Class Distribution...")
+        dist_path = os.path.join(self.output_dir, 'class_distribution.png')
+        plot_class_distribution(
+            y_test,
+            self.gestures,
+            save_path=dist_path
+        )
+
+        # ========== Visualization 4: Prediction Confidence ==========
+        print("\n4. Prediction Confidence Analysis...")
+        conf_path = os.path.join(self.output_dir, 'prediction_confidence.png')
+        plot_prediction_confidence(
+            y_pred_confidence,
+            y_test,
+            y_pred,
+            self.gestures,
+            save_path=conf_path
+        )
+
+        # ========== Visualization 5: Sample Sequences ==========
+        print("\n5. Sample Sequences...")
+        seq_path = os.path.join(self.output_dir, 'sequence_samples.png')
+        plot_sequence_samples(
+            X_test,
+            y_test,
+            self.gestures,
+            n_samples=4,
+            save_path=seq_path
+        )
+
+        # ========== Save Detailed Results ==========
+        print("\n6. Saving detailed results...")
+
+        results_file = os.path.join(self.output_dir, 'evaluation_results.txt')
+        with open(results_file, 'w') as f:
+            f.write("=" * 60 + "\n")
+            f.write("Model Evaluation Results\n")
+            f.write("=" * 60 + "\n\n")
+
+            f.write(f"Model: {self.model_path}\n")
+            f.write(f"Test Samples: {len(y_test)}\n\n")
+
+            f.write(f"Overall Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)\n")
+            f.write(f"Average Confidence: {avg_confidence:.4f} ({avg_confidence*100:.2f}%)\n\n")
+
+            f.write("Classification Report:\n")
+            f.write("-" * 60 + "\n")
+            f.write(classification_report(
+                y_test,
+                y_pred,
+                target_names=self.gestures,
+                digits=4
+            ))
+
+            f.write("\n\nConfusion Matrix:\n")
+            f.write("-" * 60 + "\n")
+            cm = confusion_matrix(y_test, y_pred)
+            f.write(f"{'':>15}")
+            for gesture in self.gestures:
+                f.write(f"{gesture[:10]:>12}")
+            f.write("\n")
+            for i, gesture in enumerate(self.gestures):
+                f.write(f"{gesture:<15}")
+                for j in range(len(self.gestures)):
+                    f.write(f"{cm[i, j]:>12}")
+                f.write("\n")
+
+        print(f"Results saved to: {results_file}")
+
+        # ========== Generate Report Summary ==========
+        print("\n" + "=" * 60)
+        print("Evaluation Complete!")
+        print("=" * 60)
+        print("\nGenerated files:")
+        print(f"  1. {cm_path}")
+        print(f"  2. {cm_norm_path}")
+        print(f"  3. {tsne_path}")
+        print(f"  4. {dist_path}")
+        print(f"  5. {conf_path}")
+        print(f"  6. {seq_path}")
+        print(f"  7. {results_file}")
+        print("=" * 60)
+
+        # ========== Identify Common Errors ==========
+        print("\nCommon Classification Errors:")
+        print("-" * 60)
+
+        cm = confusion_matrix(y_test, y_pred)
+        for i, gesture_true in enumerate(self.gestures):
+            for j, gesture_pred in enumerate(self.gestures):
+                if i != j and cm[i, j] > 0:
+                    error_rate = cm[i, j] / np.sum(cm[i, :])
+                    if error_rate > 0.1:  # Show errors > 10%
+                        print(f"  {gesture_true} misclassified as {gesture_pred}: "
+                              f"{cm[i, j]} times ({error_rate*100:.1f}%)")
+
+        print("=" * 60)
+
+
+def main():
+    """Main entry point"""
+    # Configuration
+    MODEL_PATH = 'data/models/gru_model_best.h5'  # Change as needed
+    PROCESSED_DATA_DIR = 'data/processed'
+    OUTPUT_DIR = 'evaluation_results'
+
+    # Check if model exists
+    if not os.path.exists(MODEL_PATH):
+        print(f"Error: Model not found at {MODEL_PATH}")
+        print("\nAvailable models:")
+        models_dir = 'data/models'
+        if os.path.exists(models_dir):
+            models = [f for f in os.listdir(models_dir) if f.endswith('.h5')]
+            if models:
+                for model in models:
+                    print(f"  - {os.path.join(models_dir, model)}")
+            else:
+                print("  No models found. Please train a model first.")
+        return
+
+    # Initialize evaluator
+    try:
+        evaluator = ModelEvaluator(
+            model_path=MODEL_PATH,
+            processed_data_dir=PROCESSED_DATA_DIR,
+            output_dir=OUTPUT_DIR
+        )
+
+        # Run evaluation
+        evaluator.evaluate()
+
+    except FileNotFoundError as e:
+        print(f"\nError: {e}")
+        print("\nPlease ensure you have:")
+        print("  1. Collected data (python src/collect_data.py)")
+        print("  2. Preprocessed data (python src/preprocess.py)")
+        print("  3. Trained model (python src/train.py)")
+
+    except Exception as e:
+        print(f"\nError during evaluation: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()
